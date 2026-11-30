@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.const import STATE_ON, EntityCategory
+from homeassistant.const import STATE_OFF, EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import KEY_NOTIFICATIONS
@@ -43,7 +43,9 @@ class KsefNotificationsSwitch(KsefEntity, SwitchEntity, RestoreEntity):
         """Restore the previous position and hand it to the coordinator."""
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
-        enabled = last_state is None or last_state.state == STATE_ON
+        # Only an explicit "off" turns checks off: an `unavailable` left behind by a failed
+        # start is nobody's decision, and off also forgets what was already notified.
+        enabled = last_state is None or last_state.state != STATE_OFF
         await self.coordinator.async_set_enabled(enabled)
 
     @property

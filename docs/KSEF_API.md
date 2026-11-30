@@ -191,7 +191,8 @@ act.
 `missing-permissions` (with `requiredAnyOfPermissions` / `presentPermissions`),
 `security-service-blocked`, `ip-not-allowed`, `insufficient-resource-access`,
 `auth-method-not-allowed`, `context-type-not-allowed` (OpenAPI `ForbiddenProblemDetails`,
-checked 2026-10-06). An access token stays valid until its `exp` even if permissions change or the
+checked 2026-10-06). The client treats a `403` without a `reasonCode` as temporary: it is not
+KSeF's answer. An access token stays valid until its `exp` even if permissions change or the
 session is revoked (DOCS). A protected call with a bad or expired access token answers `401`
 (**observed** with a malformed token). `DELETE /auth/sessions/current` revokes the session's
 refresh token (204, **observed**).

@@ -101,7 +101,11 @@ SHARED_ERRORS = set().union(*(_error_literals(_node(name)) for name in SHARED_VA
 CONFIG_ERRORS = _error_literals(_node(CONFIG_FLOW_CLASS)) | _validation_errors() | SHARED_ERRORS
 CONFIG_STEPS = _keyword_literals("step_id", _node(CONFIG_FLOW_CLASS))
 OPTIONS_STEPS = _keyword_literals("step_id", _node(OPTIONS_FLOW_CLASS))
-ABORT_REASONS = _keyword_literals("reason") | {"already_configured", "reauth_successful"}
+ABORT_REASONS = _keyword_literals("reason") | {
+    "already_configured",
+    "already_in_progress",
+    "reauth_successful",
+}
 
 
 def test_the_source_scan_found_something() -> None:
@@ -145,7 +149,7 @@ def test_every_error_has_a_message() -> None:
 
 
 def test_every_abort_reason_has_a_message() -> None:
-    """An abort the flow can raise but cannot render shows the user a raw key. The two
+    """An abort the flow can raise but cannot render shows the user a raw key. The three
     reasons Home Assistant's helpers raise for the flow are added by hand."""
     assert set(STRINGS["config"]["abort"]) == ABORT_REASONS
 

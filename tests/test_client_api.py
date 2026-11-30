@@ -14,10 +14,12 @@ import pytest
 
 from custom_components.ksef_notification.client import (
     AuthErrorReason,
+    Clock,
     KsefAuthError,
     KsefClient,
     KsefInvoiceNotFoundError,
     KsefInvoiceNotReadyError,
+    KsefInvoiceRefusedError,
     KsefMalformedResponseError,
     KsefRateLimitError,
     KsefTemporaryError,
@@ -35,6 +37,7 @@ from .ksef_fake import (
     AUTH_ROUTES,
     BASE_URL,
     FIXTURES,
+    NIP,
     START,
     FakeClock,
     FakeKsef,
@@ -542,3 +545,53 @@ async def test_fixture_bodies_round_trip_as_json() -> None:
     """Guard against a fixture that is not valid JSON being skipped by the scanner."""
     for path in sorted(FIXTURES.glob("*.json")):
         json.loads(path.read_text(encoding="utf-8"))
+
+
+# --- refusals and what outlives a client --------------------------------------------------------
+
+
+async def test_a_403_without_a_reason_code_says_nothing_about_the_token(
+    client: KsefClient, ksef: FakeKsef
+) -> None:
+    ksef.script("metadata", Reply(status=403, body=b"<html>Forbidden</html>"))
+
+    with pytest.raises(KsefTemporaryError):
+        await client.query_metadata(SINCE)
+
+
+async def test_a_403_on_one_invoice_is_about_that_invoice(
+    client: KsefClient, ksef: FakeKsef
+) -> None:
+    ksef.script("xml", Reply(status=403, json=fixture("error_403_missing_permissions.json")))
+
+    with pytest.raises(KsefInvoiceRefusedError):
+        await client.fetch_invoice_xml("3333333333-20261006-0000000000B2-02")
+
+
+async def test_a_security_block_on_one_invoice_is_still_a_block(
+    client: KsefClient, ksef: FakeKsef
+) -> None:
+    body = fixture("error_403_missing_permissions.json")
+    body["reasonCode"] = "security-service-blocked"
+    ksef.script("xml", Reply(status=403, json=body))
+
+    with pytest.raises(KsefAuthError) as caught:
+        await client.fetch_invoice_xml("3333333333-20261006-0000000000B2-02")
+    assert caught.value.reason is AuthErrorReason.BLOCKED
+
+
+async def test_a_token_too_long_to_encrypt_is_an_invalid_token(
+    session: aiohttp.ClientSession, ksef: FakeKsef, clock: FakeClock
+) -> None:
+    client = KsefClient(
+        session,
+        ENV_TEST,
+        NIP,
+        "x" * 200,
+        clock=Clock(clock.utcnow, clock.monotonic, clock.sleep),
+    )
+
+    with pytest.raises(KsefAuthError) as caught:
+        await client.query_metadata(SINCE)
+    assert caught.value.reason is AuthErrorReason.TOKEN_INVALID
+    assert ksef.count("init") == 0

@@ -9,7 +9,14 @@ from datetime import date
 from typing import Any
 from xml.parsers import expat
 
-from ..const import LINE_ITEMS_SHOWN, MAX_XML_BYTES, XML_CHUNK_BYTES, XML_MAX_DEPTH, XML_MAX_TEXT
+from ..const import (
+    LINE_ITEMS_SHOWN,
+    MAX_XML_BYTES,
+    XML_CHUNK_BYTES,
+    XML_MAX_DEPTH,
+    XML_MAX_TEXT,
+    XML_MAX_VALUES,
+)
 from .model import InvoiceDetails
 
 #: Paths of local names from the root. FA(2) and FA(3) differ in namespace only.
@@ -43,6 +50,9 @@ _COLLECTED = frozenset(
     }
 )
 
+#: Nothing deeper is collected, so deeper paths need not even be built.
+_MAX_COLLECTED_DEPTH = max(map(len, _COLLECTED))
+
 _PAYMENT_FORM_CODES = frozenset("1234567")
 
 
@@ -60,6 +70,7 @@ def parse(data: bytes) -> InvoiceDetails:
         raise InvoiceXmlError("document too large")
     collector = _Collector()
     parser = expat.ParserCreate(namespace_separator=" ")
+    parser.buffer_text = True  # else every newline is a callback of its own
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     parser.StartDoctypeDeclHandler = _refuse
     parser.EntityDeclHandler = _refuse
@@ -74,8 +85,14 @@ def parse(data: bytes) -> InvoiceDetails:
         for offset in range(0, len(view), XML_CHUNK_BYTES):
             parser.Parse(bytes(view[offset : offset + XML_CHUNK_BYTES]), False)
         parser.Parse(b"", True)
+    except InvoiceXmlError:
+        raise
     except expat.ExpatError as err:
         raise InvoiceXmlError(f"not well-formed: {expat.ErrorString(err.code)}") from None
+    except Exception as err:
+        # An unusual `encoding` declaration makes expat look up a Python codec, which fails
+        # with whatever that codec raises.
+        raise InvoiceXmlError(f"unreadable: {type(err).__name__}") from None
     if not collector.root_seen:
         raise InvoiceXmlError("no root element")
     return collector.result()
@@ -99,6 +116,8 @@ class _Collector:
         self.path: list[str] = []
         #: Parallel to `path`: the text collected so far for a target element, else None.
         self.buffers: list[list[str] | None] = []
+        #: Parallel to `buffers`: how many characters each holds.
+        self.lengths: list[int] = []
         self.root_seen = False
         self.seller_name: str | None = None
         self.due_dates: list[date] = []
@@ -122,6 +141,10 @@ class _Collector:
         self.path.append(local)
         if len(self.path) > XML_MAX_DEPTH:
             raise InvoiceXmlError("document too deep")
+        self.lengths.append(0)
+        if len(self.path) > _MAX_COLLECTED_DEPTH:
+            self.buffers.append(None)
+            return
         path = tuple(self.path)
         if path == _ROW:
             self.row_text = None
@@ -135,23 +158,27 @@ class _Collector:
         if buffer is None:
             return
         buffer.append(data)
-        if sum(map(len, buffer)) > XML_MAX_TEXT:
+        self.lengths[-1] += len(data)
+        if self.lengths[-1] > XML_MAX_TEXT:
             raise InvoiceXmlError("element text too long")
 
     def end(self, _name: str) -> None:
-        path = tuple(self.path)
         buffer = self.buffers.pop()
-        if buffer is not None:
-            self._store(path, " ".join("".join(buffer).split()))
-        if path == _ROW:
-            self._close_row()
+        self.lengths.pop()
+        if len(self.path) <= _MAX_COLLECTED_DEPTH:
+            path = tuple(self.path)
+            if buffer is not None:
+                self._store(path, " ".join("".join(buffer).split()))
+            if path == _ROW:
+                self._close_row()
         self.path.pop()
 
     def _store(self, path: tuple[str, ...], value: str) -> None:  # noqa: PLR0912
         if path == _SELLER_NAME:
             self.seller_name = value or None
         elif path == _DUE_DATE:
-            if (due := _iso_date(value)) is not None:
+            due = _iso_date(value)
+            if due is not None and len(self.due_dates) < XML_MAX_VALUES:
                 self.due_dates.append(due)
         elif path == _DUE_TEXT:
             # FA(2): free text. FA(3): the parts collected from its children.
@@ -172,7 +199,8 @@ class _Collector:
         elif path == _OTHER_FORM_TEXT:
             self.payment_description = value or None
         elif path == _ACCOUNT:
-            if account := "".join(value.split()):
+            account = "".join(value.split())
+            if account and len(self.accounts) < XML_MAX_VALUES:
                 self.accounts.append(account)
         elif path == _ROW_TEXT:
             self.row_text = value or None

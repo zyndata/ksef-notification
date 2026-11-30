@@ -818,3 +818,14 @@ async def test_token_never_reaches_the_log_or_a_form(
     for secret in (KSEF_TOKEN, NEW_TOKEN):
         assert secret not in caplog.text
         assert secret not in visible
+
+
+async def test_a_second_wizard_for_the_same_company_says_one_is_open(
+    hass: HomeAssistant, ksef: FakeKsef
+) -> None:
+    await _through_access(hass)
+
+    result = await _configure(hass, await _start(hass), ACCESS)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_in_progress"

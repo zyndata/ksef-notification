@@ -19,10 +19,11 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -32,6 +33,7 @@ from .client import (
     KsefError,
     KsefInvoiceNotFoundError,
     KsefInvoiceNotReadyError,
+    KsefInvoiceRefusedError,
     KsefMalformedResponseError,
     KsefRateLimitError,
     KsefTemporaryError,
@@ -44,6 +46,7 @@ from .const import (
     CONF_QUIET_START,
     DEFAULT_CHECK_INTERVAL_MIN,
     DEFAULT_FIELDS,
+    DEFERRAL_RETRY,
     DOMAIN,
     ISSUE_ACCOUNT_BLOCKED,
     MIN_QUERY_GAP,
@@ -62,6 +65,7 @@ from .core.tracker import (
     record_deferred,
     record_handled,
     select_new,
+    start,
 )
 from .notifier import Notifier, issue_id
 
@@ -187,13 +191,22 @@ class KsefCoordinator(DataUpdateCoordinator[KsefData]):
             if self._enabled:
                 return
             self._enabled = True
+            now = dt_util.utcnow()
+            if (started := start(self._state, now)) != self._state:
+                self._state = started
+                await self._store.async_save(started)
+                if not self._enabled:  # turned off again during the write
+                    return
             if self._halted is None:
-                now = dt_util.utcnow()
                 when = self._outside_quiet_hours(self._earliest_manual_check() or now)
                 if when > now:
                     self._arm_timer(when)
-                else:
+                elif self.hass.state is CoreState.running:
                     self._start_check()
+                else:
+                    # While Home Assistant starts, the phone's notify service may not be
+                    # registered yet, and an invoice is pushed only once.
+                    self._unsub_timer = async_at_started(self.hass, self._on_started)
             self._publish()
             return
 
@@ -293,6 +306,10 @@ class KsefCoordinator(DataUpdateCoordinator[KsefData]):
             self._unsub_timer = None
 
     @callback
+    def _on_started(self, _hass: HomeAssistant) -> None:
+        self._on_timer(dt_util.utcnow())
+
+    @callback
     def _on_timer(self, _now: datetime) -> None:
         self._unsub_timer = None
         # The time zone may have changed since the timer was armed.
@@ -332,6 +349,8 @@ class KsefCoordinator(DataUpdateCoordinator[KsefData]):
             self._outcome = Outcome.OK
             self._last_success = now
             self._new_invoices = self._new_invoices_found
+            if self._state.deferrals:
+                delay = min(delay, DEFERRAL_RETRY)
             ir.async_delete_issue(
                 self.hass, DOMAIN, issue_id(ISSUE_ACCOUNT_BLOCKED, self.config_entry.entry_id)
             )
@@ -400,7 +419,7 @@ class KsefCoordinator(DataUpdateCoordinator[KsefData]):
         notified = await self.notifier.async_send_combined(invoices)
         for invoice in invoices:
             self.notifier.fire_event(invoice, combined=True, notified=notified)
-            self._state = record_handled(self._state, invoice)
+        self._state = record_handled(self._state, *invoices)
         await self._store.async_save(self._state)
         self._last_invoice = invoices[-1]
         self._new_invoices_found += len(invoices)
@@ -427,7 +446,11 @@ class KsefCoordinator(DataUpdateCoordinator[KsefData]):
                 return None
             _LOGGER.info("Invoice XML still not available; notifying without its fields")
             return invoice.without_details()
-        except (KsefInvoiceNotFoundError, KsefMalformedResponseError) as err:
+        except (
+            KsefInvoiceNotFoundError,
+            KsefInvoiceRefusedError,
+            KsefMalformedResponseError,
+        ) as err:
             _LOGGER.info("Invoice XML unusable (%s); notifying without its fields", err)
             return invoice.without_details()
         try:

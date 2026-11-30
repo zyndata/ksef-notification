@@ -8,6 +8,7 @@ codes instead of Polish labels (26).
 
 from __future__ import annotations
 
+import time
 from datetime import date
 
 import pytest
@@ -17,6 +18,7 @@ from custom_components.ksef_notification.const import (
     XML_CHUNK_BYTES,
     XML_MAX_DEPTH,
     XML_MAX_TEXT,
+    XML_MAX_VALUES,
 )
 from custom_components.ksef_notification.core.model import InvoiceDetails
 from custom_components.ksef_notification.core.xml_parser import InvoiceXmlError, parse
@@ -265,3 +267,39 @@ def test_text_bound_applies_to_collected_values_only() -> None:
     assert parse(invoice_xml(f"<Uwagi>{long_text}</Uwagi>")) == InvoiceDetails()
     with pytest.raises(InvoiceXmlError, match="too long"):
         parse(invoice_xml(f"<FaWiersz><P_7>{long_text}</P_7></FaWiersz>"))
+
+
+# --- cost and odd input --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("encoding", ["foo", "hex", "gbk", "UTF-32", "idna", "undefined"])
+def test_an_encoding_expat_cannot_use_is_an_invoice_error(encoding: str) -> None:
+    with pytest.raises(InvoiceXmlError):
+        parse(f'<?xml version="1.0" encoding="{encoding}"?><Faktura>ż</Faktura>'.encode())
+
+
+def test_the_cost_of_a_text_is_linear() -> None:
+    """Each newline used to be a callback that added up the whole text again: this document
+    took about a minute."""
+    rows = f"<FaWiersz><P_7>x{chr(10) * (XML_MAX_TEXT - 1)}</P_7></FaWiersz>" * 900
+    started = time.process_time()
+
+    assert parse(invoice_xml(rows)).line_item_count == 900
+    assert time.process_time() - started < 5
+
+
+def test_text_around_child_elements_counts_towards_the_bound() -> None:
+    piece = "x" * (XML_MAX_TEXT // 2)
+    text = f"<TerminOpis>{piece}<Ilosc>1</Ilosc>{piece}<Ilosc>1</Ilosc>x</TerminOpis>"
+
+    with pytest.raises(InvoiceXmlError):
+        parse(invoice_xml(f"<Platnosc><TerminPlatnosci>{text}</TerminPlatnosci></Platnosc>"))
+
+
+def test_repeated_values_are_capped() -> None:
+    due = "<TerminPlatnosci><Termin>2026-10-20</Termin></TerminPlatnosci>" * (XML_MAX_VALUES + 5)
+    account = "<RachunekBankowy><NrRB>1</NrRB></RachunekBankowy>" * (XML_MAX_VALUES + 5)
+
+    details = parse(invoice_xml(f"<Platnosc>{due}{account}</Platnosc>"))
+
+    assert len(details.due_dates) == len(details.bank_accounts) == XML_MAX_VALUES

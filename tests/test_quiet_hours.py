@@ -19,6 +19,7 @@ from custom_components.ksef_notification.const import (
     CONF_QUIET_START,
     KEY_NOTIFICATIONS,
 )
+from custom_components.ksef_notification.core.tracker import ksef_hash
 
 from .ha_setup import (
     INTERVAL,
@@ -27,6 +28,7 @@ from .ha_setup import (
     last_check,
     make_entry,
     minutes,
+    number,
     press,
     setup,
     state,
@@ -135,3 +137,34 @@ async def test_without_quiet_hours_the_night_is_checked_as_usual(
     for _ in range(4):
         await advance(hass, freezer, INTERVAL)
     assert ha_ksef.count("metadata") == 5
+
+
+async def test_turned_on_in_quiet_hours_what_arrives_before_they_end_is_notified(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    ha_ksef: FakeKsef,
+    world: World,
+    pushes: list,
+) -> None:
+    """The first check is postponed, the moment notifications were turned on is not."""
+    world.add(1, ago=timedelta(minutes=30))  # history
+    await setup(hass, make_entry({**_quiet("09:00", "11:00"), CONF_FIELDS: ["seller_name"]}))
+    freezer.tick(timedelta(minutes=30))
+    world.add(2, ago=timedelta(0))
+    await advance(hass, freezer, timedelta(minutes=30))
+
+    assert ha_ksef.routes() == [*AUTH_ROUTES, "metadata"]
+    assert [call.data["data"]["tag"] for call in pushes] == [f"ksef_{ksef_hash(number(2))}"]
+
+
+async def test_a_restart_in_quiet_hours_does_not_move_that_moment(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, world: World, pushes: list
+) -> None:
+    entry = await setup(hass, make_entry(_quiet("09:00", "11:00")))
+    freezer.tick(timedelta(minutes=30))
+    world.add(2, ago=timedelta(0))
+    freezer.tick(timedelta(minutes=10))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await advance(hass, freezer, timedelta(minutes=20))
+
+    assert len(pushes) == 1

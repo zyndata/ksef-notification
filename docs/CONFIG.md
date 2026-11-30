@@ -107,8 +107,8 @@ thing to know about a cost invoice, and the budget allows it — at most 3 downl
 
 **A selected field without a value** is shown as `Label: —`, so "the invoice has no due date"
 reads differently from "due date not selected". XML fields are also `—` for PEF and FA_RR
-invoices, in the combined message, and for an invoice whose XML was still unavailable after
-2 retries.
+invoices, in the combined message, for an invoice KSeF refuses to hand out, and for one whose XML
+was still unavailable after 2 retries (at most 15 minutes apart, quiet hours aside).
 
 **Text written by the seller** (names, item descriptions, payment descriptions) is shown with
 control characters removed and is shortened with "…" (seller name 80 characters, others 60). The
@@ -128,7 +128,7 @@ own title ("New correction invoice"). Invoices where the company is only a third
 |---|---|
 | Title | "New cost invoice" / "Nowa faktura kosztowa"; "New correction invoice" / "Nowa faktura korygująca" for corrections; " · *entry title*" appended when more than one entry exists |
 | Message | The selected fields, one per line, as above |
-| `data.tag` | `ksef_<hash>` per invoice; `ksef_combined_<entry_id>` for a combined message |
+| `data.tag` | `ksef_<hash>` per invoice; `ksef_combined_<hash>` for a combined message, different for every batch |
 | `data.group` | `ksef_notification` |
 | `data.channel` | `KSeF` |
 | `data.clickAction`, `data.url` | `entityId:<last-invoice sensor>` — a tap opens the sensor |
@@ -138,7 +138,8 @@ combined notification — title "*N* new cost invoices" ("Nowe faktury kosztowe:
 per invoice (`Seller — gross amount`), at most 10 lines, then "… and *M* more" ("… i jeszcze *M*").
 
 Nothing historical is ever notified: the first check after setup, and the first check after the
-switch is turned back on, only take note of what is already in KSeF. Invoices that arrive while
+switch is turned back on, only take note of what is already in KSeF. If that first check has to
+wait (quiet hours, a KSeF outage), what arrives meanwhile **is** notified. Invoices that arrive while
 Home Assistant itself is down **are** notified once it is back.
 
 If the phone's notify service is missing or fails, the invoice is not retried: a repair issue
@@ -150,7 +151,7 @@ One service device per entry, named after the entry title.
 
 | Entity | Platform | What it is |
 |---|---|---|
-| Notifications | `switch`, configuration | Master switch. Off: no requests to KSeF at all, nothing notified, nothing queued. Default on; survives a restart. Turning it on again does not deliver what arrived meanwhile; within 10 minutes of the previous check, the first check waits until those 10 minutes have passed |
+| Notifications | `switch`, configuration | Master switch. Off: no requests to KSeF at all, nothing notified, nothing queued. Default on; survives a restart. Turning it on again does not deliver what arrived meanwhile; within 10 minutes of the previous check, the first check waits until those 10 minutes have passed. Disabling the entity itself does not turn checks off |
 | Last invoice | `sensor`, device class `timestamp` | When the most recently notified invoice was received in KSeF (`acquisitionDate`; its storage date if KSeF left that out). `unknown` until the first invoice after a start |
 | Last check | `sensor`, diagnostic, device class `timestamp` | When KSeF last answered a check successfully |
 | Check now | `button` | Checks immediately. Refused with a message if a check ran less than 10 minutes ago (naming the earliest time), while notifications are off, or while checks are stopped by a token or account problem |

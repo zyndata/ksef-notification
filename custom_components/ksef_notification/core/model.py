@@ -10,6 +10,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
+from ..const import MAX_AMOUNT
 from .fields import XML_FORM_CODES
 
 #: `invoiceType` values of corrections; they get their own notification title.
@@ -124,6 +125,8 @@ def _amount(value: object) -> Decimal | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if abs(value) >= MAX_AMOUNT:  # could not be rounded to cents within Decimal's precision
         return None
     # Through str, so 1230.1 stays 1230.1 and does not become its binary approximation.
     return Decimal(str(value))

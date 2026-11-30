@@ -70,6 +70,7 @@
     },
     "abort": {
       "already_configured": "This company is already set up for this KSeF environment.",
+      "already_in_progress": "Setting up this company is already in progress. Finish or close the other setup dialog first.",
       "reauth_successful": "The new KSeF token works and has been saved."
     }
   },

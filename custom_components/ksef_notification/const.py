@@ -58,6 +58,7 @@ PAGE_SIZE: Final = 250
 MAX_PAGES: Final = 3
 MAX_DEFERRALS: Final = 2
 HWM_FALLBACK: Final = timedelta(hours=1)
+MAX_AMOUNT: Final = 10**18  # KSeF's own amounts have at most 16 digits before the point
 SEEN_MAX: Final = 1000
 MAX_CATCH_UP: Final = timedelta(days=90)
 BASELINE_WINDOW: Final = timedelta(hours=2)
@@ -83,6 +84,7 @@ VALIDATE_PAGE_SIZE: Final = 10
 # Scheduling and rate limits (docs/ARCHITECTURE.md § Coordinator scheduling)
 MIN_QUERY_GAP: Final = timedelta(minutes=10)
 RETRY_AFTER_MARGIN: Final = timedelta(seconds=5)
+DEFERRAL_RETRY: Final = timedelta(minutes=MIN_CHECK_INTERVAL_MIN)
 XML_FETCH_GAP: Final = timedelta(milliseconds=250)
 
 # Several invoices and message shape (docs/ARCHITECTURE.md § Several invoices at once,
@@ -99,6 +101,7 @@ MAX_XML_BYTES: Final = 4 * 1024 * 1024
 XML_MAX_DEPTH: Final = 64
 XML_MAX_TEXT: Final = 4 * 1024
 XML_CHUNK_BYTES: Final = 64 * 1024
+XML_MAX_VALUES: Final = 100  # due dates and accounts each; the schema allows no more
 
 # Event fired once per new invoice (payload in docs/CONFIG.md § Event payload)
 EVENT_INVOICE: Final = "ksef_notification_invoice"

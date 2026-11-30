@@ -26,8 +26,18 @@ def venv_bin(tool: str) -> Path:
 
 
 def find_uv() -> Path | None:
-    """Locate uv on PATH or in its default install locations."""
-    found = shutil.which("uv")
+    """Locate uv on PATH or in its default install locations.
+
+    Never the copy inside the project virtualenv (Home Assistant depends on uv, and an active
+    virtualenv comes first on PATH): it would have to replace itself while running, which
+    Windows refuses halfway through the installation.
+    """
+    outside = [
+        entry
+        for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry and not Path(entry).resolve().is_relative_to(VENV_DIR.resolve())
+    ]
+    found = shutil.which("uv", path=os.pathsep.join(outside))
     if found:
         return Path(found)
     suffix = ".exe" if os.name == "nt" else ""

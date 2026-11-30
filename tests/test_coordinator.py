@@ -14,8 +14,14 @@ from datetime import timedelta
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, ServiceCall, State
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STARTED,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import CoreState, HomeAssistant, ServiceCall, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -29,6 +35,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.ksef_notification.const import (
+    CONF_CHECK_INTERVAL_MIN,
     CONF_FIELDS,
     DOMAIN,
     ISSUE_ACCOUNT_BLOCKED,
@@ -296,11 +303,25 @@ async def test_four_invoices_make_one_combined_notification_without_downloads(
     assert len(pushes) == 1
     assert pushes[0].data["title"] == "4 new cost invoices"
     assert pushes[0].data["message"] == "\n".join([f"{SELLER} — 123.00 PLN"] * 4)
-    assert pushes[0].data["data"]["tag"] == f"ksef_combined_{entry.entry_id}"
+    assert pushes[0].data["data"]["tag"].startswith("ksef_combined_")
     assert [event.data["combined"] for event in events] == [True] * 4
     assert {event.data["details"] for event in events} == {"unavailable"}
     assert last_check(hass, entry)["new_invoices"] == 4
     assert state(hass, entry, "sensor", KEY_LAST_INVOICE).attributes["ksef_number"] == number(5)
+
+
+async def test_a_second_summary_does_not_replace_the_first_one_on_the_phone(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, world: World, pushes: list
+) -> None:
+    """The companion apps replace a notification that has the same tag."""
+    await setup(hass)
+    for batch in (range(2, 6), range(6, 10)):
+        for n in batch:
+            world.add(n, ago=timedelta(seconds=60 - n))
+        await advance(hass, freezer, INTERVAL)
+
+    assert [call.data["title"] for call in pushes] == ["4 new cost invoices"] * 2
+    assert len({call.data["data"]["tag"] for call in pushes}) == 2
 
 
 async def test_nothing_is_notified_twice_across_checks(
@@ -390,7 +411,154 @@ async def test_a_restart_with_notifications_off_makes_no_request(
     assert last_check(hass, entry)["next_check"] is None
 
 
+async def test_while_home_assistant_starts_the_first_check_waits(
+    hass: HomeAssistant, hass_storage: dict, ha_ksef: FakeKsef, world: World
+) -> None:
+    """The phone's notify service appears late in the start; a push before that is lost."""
+    entry = make_entry()
+    _restore_switch(hass, entry, STATE_ON)
+    hass_storage[storage_key(entry)] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": storage_key(entry),
+        "data": {"cursor": (START - timedelta(hours=3)).isoformat(), "seen": {}},
+    }
+    world.add(2, ago=timedelta(hours=2))
+    hass.set_state(CoreState.starting)
+    await setup(hass, entry)
+    assert ha_ksef.calls == []
+
+    pushes = async_mock_service(hass, "notify", PHONE)
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await settle(hass)
+    assert _messages(pushes) == [BODY]
+    assert ha_ksef.count("metadata") == 1
+
+
+async def test_switched_off_while_home_assistant_starts_nothing_runs(
+    hass: HomeAssistant, ha_ksef: FakeKsef, world: World
+) -> None:
+    hass.set_state(CoreState.starting)
+    entry = await setup(hass)
+    await _switch(hass, entry, on=False)
+
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await settle(hass)
+    assert ha_ksef.calls == []
+
+
+async def test_a_reload_does_not_forget_that_ksef_asked_to_wait(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, ha_ksef: FakeKsef, world: World
+) -> None:
+    entry = await setup(hass)
+    ha_ksef.script(
+        "metadata",
+        Reply(status=429, json=fixture("error_429.json"), headers={"Retry-After": "3600"}),
+        world.reply,
+    )
+    await advance(hass, freezer, INTERVAL)
+    queries = ha_ksef.count("metadata")
+
+    freezer.tick(timedelta(minutes=1))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await settle(hass)
+
+    assert ha_ksef.count("metadata") == queries
+    assert ha_ksef.count("redeem") == 1  # not even a login
+    check = last_check(hass, entry)
+    assert check["outcome"] == "rate_limited"
+    assert check["next_check"] == (START + INTERVAL + timedelta(seconds=3605)).isoformat()
+    assert check["metadata_requests_last_hour"] == queries
+
+    await advance(hass, freezer, timedelta(minutes=59, seconds=5))
+    assert last_check(hass, entry)["outcome"] == "ok"
+
+
 # --- the switch -------------------------------------------------------------------------------
+
+
+async def test_a_restored_state_other_than_off_keeps_checking_and_the_cursor(
+    hass: HomeAssistant, hass_storage: dict, ha_ksef: FakeKsef, world: World, pushes: list
+) -> None:
+    entry = make_entry()
+    _restore_switch(hass, entry, STATE_UNAVAILABLE)
+    hass_storage[storage_key(entry)] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": storage_key(entry),
+        "data": {"cursor": (START - timedelta(hours=3)).isoformat(), "seen": {}},
+    }
+    world.add(2, ago=timedelta(hours=2))
+    await setup(hass, entry)
+
+    assert state(hass, entry, "switch", KEY_NOTIFICATIONS).state == STATE_ON
+    assert _messages(pushes) == [BODY]
+
+
+async def test_a_disabled_switch_entity_does_not_stop_the_checks(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, ha_ksef: FakeKsef, world: World
+) -> None:
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "switch",
+        DOMAIN,
+        f"{entry.entry_id}_{KEY_NOTIFICATIONS}",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    await setup(hass, entry)
+    await advance(hass, freezer, INTERVAL)
+
+    assert ha_ksef.count("metadata") == 2
+    assert last_check(hass, entry)["outcome"] == "ok"
+
+
+async def test_a_first_check_delayed_by_an_outage_keeps_what_arrived_meanwhile(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    ha_ksef: FakeKsef,
+    world: World,
+    pushes: list,
+    hass_storage: dict,
+) -> None:
+    """History is what KSeF held when notifications were turned on, not when KSeF answered."""
+    ha_ksef.script("metadata", Reply(status=503), world.reply)
+    world.add(1, ago=timedelta(minutes=30))
+    entry = await setup(hass)
+    assert last_check(hass, entry)["outcome"] == "unavailable"
+    assert stored(hass_storage, entry)["since"] == START.isoformat()
+
+    freezer.tick(timedelta(minutes=10))
+    world.add(2, ago=timedelta(0))
+    await advance(hass, freezer, timedelta(minutes=5))
+    assert _messages(pushes) == [BODY]
+
+    for _ in range(3):
+        await advance(hass, freezer, INTERVAL)
+    assert len(pushes) == 1
+    assert "since" not in stored(hass_storage, entry)
+
+
+async def test_with_polling_disabled_a_postponed_first_check_loses_nothing(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    ha_ksef: FakeKsef,
+    world: World,
+    pushes: list,
+) -> None:
+    entry = await setup(hass, make_entry(pref_disable_polling=True))
+    freezer.tick(timedelta(minutes=1))
+    await _switch(hass, entry, on=False)
+    await _switch(hass, entry, on=True)
+    assert ha_ksef.count("metadata") == 1  # within MIN_QUERY_GAP
+
+    freezer.tick(timedelta(hours=2))
+    world.add(2, ago=timedelta(hours=1))
+    await press(hass, entry)
+    assert _messages(pushes) == [BODY]
 
 
 async def test_switch_off_stops_every_request_and_on_takes_a_fresh_baseline(
@@ -679,6 +847,79 @@ async def test_xml_ready_on_the_second_check_is_notified_in_full(
     await advance(hass, freezer, INTERVAL)
 
     assert _messages(pushes) == [BODY]
+
+
+async def test_a_deferred_invoice_does_not_wait_for_a_long_interval(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    ha_ksef: FakeKsef,
+    world: World,
+    pushes: list,
+) -> None:
+    day = timedelta(days=1)
+    entry = await setup(hass, make_entry({CONF_CHECK_INTERVAL_MIN: 1440}))
+    ha_ksef.script("xml", error_reply(21165), XML_OK)
+    world.add(2)
+    await advance(hass, freezer, day)
+    assert pushes == []
+    assert last_check(hass, entry)["next_check"] == (START + day + INTERVAL).isoformat()
+
+    await advance(hass, freezer, INTERVAL)
+    assert _messages(pushes) == [BODY]
+    assert last_check(hass, entry)["next_check"] == (START + 2 * day + INTERVAL).isoformat()
+
+
+@pytest.mark.parametrize("encoding", ["foo", "hex", "UTF-32", "idna"])
+async def test_an_invoice_in_an_unusual_encoding_does_not_stop_the_others(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    ha_ksef: FakeKsef,
+    world: World,
+    pushes: list,
+    encoding: str,
+) -> None:
+    entry = await setup(hass)
+    body = f'<?xml version="1.0" encoding="{encoding}"?><Faktura/>'.encode()
+    ha_ksef.script("xml", Reply(body=body), XML_OK)
+    world.add(2)
+    world.add(3, ago=timedelta(seconds=20))
+    await advance(hass, freezer, INTERVAL)
+
+    assert _messages(pushes) == [BODY_NO_XML, BODY]
+    assert last_check(hass, entry)["outcome"] == "ok"
+
+
+async def test_an_invoice_ksef_refuses_to_hand_out_does_not_stop_the_checks(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    ha_ksef: FakeKsef,
+    world: World,
+    pushes: list,
+) -> None:
+    entry = await setup(hass)
+    body = fixture("error_403_missing_permissions.json")
+    body["reasonCode"] = "insufficient-resource-access"
+    ha_ksef.script("xml", Reply(status=403, json=body), XML_OK)
+    world.add(2)
+    world.add(3, ago=timedelta(seconds=20))
+    await advance(hass, freezer, INTERVAL)
+
+    assert _messages(pushes) == [BODY_NO_XML, BODY]
+    assert reauth_flows(hass) == []
+    assert last_check(hass, entry)["outcome"] == "ok"
+
+
+async def test_a_403_from_a_gateway_does_not_ask_for_a_new_token(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, ha_ksef: FakeKsef, world: World
+) -> None:
+    entry = await setup(hass)
+    ha_ksef.script("metadata", Reply(status=403, body=b"<html>Forbidden</html>"), world.reply)
+    await advance(hass, freezer, INTERVAL)
+    assert last_check(hass, entry)["outcome"] == "unavailable"
+    assert reauth_flows(hass) == []
+
+    await advance(hass, freezer, INTERVAL)
+    assert last_check(hass, entry)["outcome"] == "ok"
 
 
 async def test_xml_not_found_or_unreadable_is_notified_at_once_without_its_fields(

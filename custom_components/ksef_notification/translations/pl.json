@@ -70,6 +70,7 @@
     },
     "abort": {
       "already_configured": "Ta firma jest już skonfigurowana w tym środowisku KSeF.",
+      "already_in_progress": "Konfiguracja tej firmy już trwa. Najpierw dokończ lub zamknij poprzednie okno konfiguracji.",
       "reauth_successful": "Nowy token KSeF działa i został zapisany."
     }
   },

@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Invoices that arrived before a delayed first check are no longer lost.** When notifications
+  were turned on (or the integration added) during quiet hours, during a KSeF outage or within
+  10 minutes of the previous check, the first check took everything that had arrived since for
+  history and notified none of it.
+- **After a Home Assistant restart the first check waits until Home Assistant has started.**
+  Before that the phone's notify service may not exist yet, and notifications for invoices that
+  arrived during the restart were dropped.
+- **One unreadable invoice can no longer stop all notifications.** An invoice file with an unusual
+  text encoding, or an amount no real invoice can have, made every check fail.
+- **A second summary no longer replaces an unread first one on the phone.** Each summary now has
+  its own `data.tag` (`ksef_combined_<hash>` instead of `ksef_combined_<entry_id>`).
+- **Reloading the integration no longer forgets that KSeF asked to wait** (HTTP 429), and keeps the
+  request counters.
+- **A refusal that is not about the token no longer stops the checks.** A 403 from a gateway in
+  front of KSeF counts as an outage; a 403 for a single invoice means a notification without that
+  invoice's details. Both used to ask for a new token.
+- **With a long check interval, an invoice whose details KSeF was not ready to hand out** is tried
+  again after 15 minutes instead of after one or two more intervals.
+- **Disabling the *Notifications* switch entity no longer silently stops the checks** after the next
+  reload, and a switch state left `unavailable` by a failed start no longer turns them off.
+- History could be notified once after the first check while KSeF was more than two hours behind
+  with its processing.
+- Starting the setup wizard twice for the same company now says so; a token too long to be a KSeF
+  token is reported as invalid instead of as an unexpected error.
+
+### Security
+
+- A crafted invoice file of a few megabytes could keep a processor core busy for about a minute;
+  reading one now takes a fraction of a second whatever it contains.
+- A bank account that is not a valid number is cleaned of control characters like every other text
+  written by the seller, so it cannot be shown in a misleading order.
+- The integration itself ships no libraries. It uses Home Assistant's `aiohttp` and `cryptography`;
+  Home Assistant 2026.10 and newer contain the versions with the security fixes of October and
+  November 2026, so updating Home Assistant is recommended. Development and CI tools were updated.
+
 ## [1.1.0] - 2026-10-07
 
 ### Added

@@ -9,6 +9,7 @@ plain-Linux install would orphan an interpreter that was never at risk.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import pytest
 REPO_ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from _env import STABLE_PYTHON_DIR, uv_environ  # noqa: E402
+from _env import STABLE_PYTHON_DIR, find_uv, uv_environ  # noqa: E402
 
 SNAP_DATA_HOME = "/home/user/snap/code/260/.local/share"
 
@@ -60,3 +61,21 @@ def test_an_explicit_choice_is_never_overridden(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("XDG_DATA_HOME", SNAP_DATA_HOME)
     monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", "/opt/pythons")
     assert uv_environ()["UV_PYTHON_INSTALL_DIR"] == "/opt/pythons"
+
+
+def test_the_virtualenv_copy_of_uv_is_never_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It cannot replace itself: the update stopped halfway on Windows."""
+    venv = tmp_path / ".venv"
+    for folder in (venv / "bin", tmp_path / "tools"):
+        folder.mkdir(parents=True)
+        uv = folder / ("uv.exe" if os.name == "nt" else "uv")
+        uv.touch(mode=0o755)
+    monkeypatch.setattr("_env.VENV_DIR", venv)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (venv / "bin", tmp_path / "tools"))))
+
+    found = find_uv()
+
+    assert found is not None
+    assert found.parent == tmp_path / "tools"

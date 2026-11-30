@@ -12,12 +12,13 @@ from .errors import (
     KsefError,
     KsefInvoiceNotFoundError,
     KsefInvoiceNotReadyError,
+    KsefInvoiceRefusedError,
     KsefMalformedResponseError,
     KsefRateLimitError,
     KsefTemporaryError,
     RateLimitGroup,
 )
-from .http import Clock
+from .http import Clock, RateState
 
 __all__ = [
     "AuthErrorReason",
@@ -27,9 +28,11 @@ __all__ = [
     "KsefError",
     "KsefInvoiceNotFoundError",
     "KsefInvoiceNotReadyError",
+    "KsefInvoiceRefusedError",
     "KsefMalformedResponseError",
     "KsefRateLimitError",
     "KsefTemporaryError",
     "MetadataResult",
     "RateLimitGroup",
+    "RateState",
 ]

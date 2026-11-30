@@ -34,11 +34,14 @@ jobs:
 
       # HACS and Home Assistant show `manifest.json`'s version, the release page shows the
       # tag. They are the same number or the user sees two different versions of one install.
+      # Values reach the scripts as variables: pasted into them, a tag name would be code.
       - name: Check the tag matches the manifest
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          if [ "$tag" != "v${{ steps.version.outputs.value }}" ]; then
-            echo "::error::tag $tag does not match manifest version ${{ steps.version.outputs.value }}"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match manifest version $VERSION"
             exit 1
           fi
 
@@ -48,9 +51,10 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          gh release create "$tag" \
-            --title "KSeF Notification ${{ steps.version.outputs.value }}" \
+          gh release create "$TAG" \
+            --title "KSeF Notification $VERSION" \
             --notes-file release-notes.md \
             --verify-tag

@@ -63,3 +63,7 @@ class KsefInvoiceNotReadyError(KsefError):
 
 class KsefInvoiceNotFoundError(KsefError):
     """400 code 21164: no invoice with that KSeF number."""
+
+
+class KsefInvoiceRefusedError(KsefError):
+    """403 on the XML fetch: KSeF does not hand out this one invoice."""

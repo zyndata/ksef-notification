@@ -113,7 +113,9 @@ access token (see [Token lifecycle](#token-lifecycle)). The constructor also tak
 
 `client/http.py` holds what every call shares. A call to a group that KSeF answered with 429 is
 refused locally until `Retry-After` has passed (seconds, or an HTTP date; missing or unusable →
-`DEFAULT_RETRY_AFTER` = 60 s; capped at 24 h). Downloads are paced `XML_FETCH_GAP` apart at the
+`DEFAULT_RETRY_AFTER` = 60 s; capped at 24 h). Those gates and the request counters live in a
+`RateState` kept per entry until Home Assistant restarts, so reloading the entry does not forget
+that KSeF asked to wait. Downloads are paced `XML_FETCH_GAP` apart at the
 moment they are sent, so a download repeated after a 401 is paced too. Request and error bodies
 are logged by a label (`metadata`, `invoice xml`, …), never by path, because a path can carry a
 KSeF number. JSON bodies are capped at `MAX_JSON_BYTES` = 4 MB, XML at `MAX_XML_BYTES`.
@@ -123,12 +125,13 @@ KSeF number. JSON bodies are capped at `MAX_JSON_BYTES` = 4 MB, XML at `MAX_XML_
 | Exception | Raised for | Coordinator reaction |
 |---|---|---|
 | `KsefError` | base class | — |
-| `KsefAuthError(reason)` | `reason` ∈ `token_invalid` (450 token-related, 21301 "token revoked" at redeem, 400 21405 at `ksef-token`), `no_permission` (415, or 403 on a protected call), `blocked` (470, 480, 400 21308, 403 with `reasonCode` `security-service-blocked`) | `token_invalid`/`no_permission` → re-authentication started, checks stop until the entry is reloaded; `blocked` → repair issue, checks stop until reloaded |
+| `KsefAuthError(reason)` | `reason` ∈ `token_invalid` (450 token-related, 21301 "token revoked" at redeem, 400 21405 at `ksef-token`), `no_permission` (415, or 403 with any other `reasonCode` on the metadata query), `blocked` (470, 480, 400 21308, 403 with `reasonCode` `security-service-blocked`) | `token_invalid`/`no_permission` → re-authentication started, checks stop until the entry is reloaded; `blocked` → repair issue, checks stop until reloaded |
 | `KsefRateLimitError(retry_after_s, group)` | HTTP 429, or a call attempted while that group is still blocked | Next cycle no sooner than `retry_after_s` |
-| `KsefTemporaryError` | 5xx, timeouts, connection errors, redirects, auth status 425/460/500/550 or an unknown one, status poll not finished in time, any 400 not named in this table (e.g. 21405 on the metadata query) | The check fails (`outcome` `unavailable`), next one at the normal interval |
+| `KsefTemporaryError` | 5xx, timeouts, connection errors, redirects, auth status 425/460/500/550 or an unknown one, status poll not finished in time, any 400 not named in this table (e.g. 21405 on the metadata query), a 403 without a KSeF `reasonCode` (a gateway's answer, not KSeF's about the token) | The check fails (`outcome` `unavailable`), next one at the normal interval |
 | `KsefMalformedResponseError` | unparsable JSON, missing required keys, oversize body | As temporary |
 | `KsefInvoiceNotReadyError` | 400 code 21165 on the XML fetch | That invoice is deferred |
 | `KsefInvoiceNotFoundError` | 400 code 21164 on the XML fetch | That invoice is notified without XML fields |
+| `KsefInvoiceRefusedError` | 403 on the XML fetch, other than `security-service-blocked` | That invoice is notified without XML fields; a permission really taken away refuses the next metadata query as well |
 
 ---
 
@@ -196,7 +199,8 @@ windows — is paid by the `seen` set below.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `cursor` | aware UTC datetime \| `None` | Everything with `permanentStorageDate` ≤ `cursor` has been handled. Always a value KSeF reported (an HWM or a record's date), never Home Assistant's clock — except in the two fallbacks named below. `None` = baseline needed |
+| `cursor` | aware UTC datetime \| `None` | Everything with `permanentStorageDate` ≤ `cursor` has been handled. Always a value KSeF reported (an HWM or a record's date), never Home Assistant's clock — except in the two fallbacks named below and in a late first check. `None` = baseline needed, or a late first check (`since`) |
+| `since` | aware UTC datetime \| `None` | When notifications were turned on (Home Assistant's clock). An invoice stored before it is history. Kept only until a baseline ran or the window has moved past it |
 | `seen` | map `hash → permanentStorageDate` | Invoices already handled whose date is not yet safely below the window. `hash` = first 16 hex characters of SHA-256 of the `ksefNumber` (see [What is persisted](#what-is-persisted)) |
 | `deferrals` | map `hash → int`, **memory only** | How many cycles an invoice's XML has been deferred |
 
@@ -232,8 +236,8 @@ windows — is paid by the `seen` set below.
 - **An invoice arriving during a poll** either is in this cycle's response or is dated after the
   HWM the response returned; in both cases the next window covers it.
 - **Clock differences** do not enter the window at all: the cursor and the pruning bound come
-  from KSeF's own timestamps. Home Assistant's clock is used only for the baseline window, the
-  HWM fallback, token expiry margins, scheduling and the 100-day guard — each of which tolerates
+  from KSeF's own timestamps. Home Assistant's clock is used only for the baseline window, a
+  late first check's `since`, the HWM fallback, token expiry margins, scheduling and the 100-day guard — each of which tolerates
   minutes of skew (the baseline window is 2 h wide; a token used too late answers 401, which is
   handled).
 - **Restart in the middle of a cycle.** The store is saved after *every* push, so a graceful
@@ -281,13 +285,21 @@ The first cycle of a new entry (`cursor = None`) is a **baseline cycle**:
 1. Query with `date_from = now − BASELINE_WINDOW` (`BASELINE_WINDOW` = 2 h, Home Assistant clock;
    wide enough to absorb any realistic clock skew, small enough to fit one page).
 2. Put every returned invoice in `seen`, notify nothing, fire no event.
-3. `cursor = HWM` (or the fallback), prune, save.
+3. `cursor = HWM` (or the fallback), but no earlier than the baseline window plus `OVERLAP`:
+   what lies between an older HWM and the window was never queried and would look new to the
+   next cycle. Prune, save.
 
 An invoice that is dated just before setup but becomes visible only after the baseline query is
 dated after that HWM and is notified in the next cycle — correct, since it had not arrived when
 the integration was set up.
 
-The same baseline runs:
+**A first check that could not run at once is not a baseline.** Quiet hours, an outage or the
+query gap can delay it by hours, and a baseline would take everything that arrived meanwhile for
+history. So the moment notifications were turned on is stored (`since`); a first check more than
+`OVERLAP` later queries from `since − OVERLAP`, ignores what was stored before `since`, and
+handles the rest like any cycle.
+
+The same baseline (or late first check) runs:
 
 - when the **switch is turned back on** after being off (see
   [Coordinator scheduling](#coordinator-scheduling) — what arrived while notifications were off
@@ -326,6 +338,7 @@ removed (`async_remove_entry`).
   is enough to recognise an invoice already handled and useless for anything else (64 bits:
   a collision among ≤ 1 000 entries has a probability below 10⁻¹³). The two timestamps are KSeF
   storage times, not invoice data.
+- **`since`** (an ISO timestamp) is added only while a first check is still due.
 - **Size:** about 55 bytes per `seen` entry. Typical: under 1 KB. Maximum: `SEEN_MAX` × 55 B
   ≈ **55 KB**.
 - **Written** after every push and at the end of every cycle that changed something
@@ -392,13 +405,14 @@ timeout → `KsefTemporaryError`. Concurrent callers share one authentication (a
 | 450 other details, redeem 21301 "KSeF token revoked" | `KsefAuthError("token_invalid")` | Home Assistant's re-authentication flow |
 | 415 | `KsefAuthError("no_permission")` | Re-authentication flow; its description says the token needs `InvoiceRead` |
 | 470, 480; 400 21308 at redeem or refresh | `KsefAuthError("blocked")` | A repair issue; polling stops until the entry is reloaded |
-| 400 21405 at `ksef-token` (the token fails KSeF's input validation) | `KsefAuthError("token_invalid")` | Re-authentication flow |
+| 400 21405 at `ksef-token` (the token fails KSeF's input validation), or a token too long for the key to encrypt (nothing sent) | `KsefAuthError("token_invalid")` | Re-authentication flow |
 | 400 21470 at `ksef-token` | reload the key list, retry once | nothing |
 | 500, 550, 5xx, timeout | `KsefTemporaryError` | a failed check on the diagnostic sensor |
 
 **A protected call answering `401`:** drop the access token, ensure a token again (refresh or
-full authentication), repeat the call **once**. A second 401 → `KsefTemporaryError`. **`403`** →
-`KsefAuthError("no_permission")`.
+full authentication), repeat the call **once**. A second 401 → `KsefTemporaryError`. **`403`** with
+a KSeF `reasonCode` → `KsefAuthError("no_permission")` (on one invoice's XML: that invoice only);
+without one → `KsefTemporaryError`.
 
 **Re-authentication**: the reauth step asks for a new KSeF token, validates it with
 `client.validate()`, updates `entry.data` and reloads the entry. The cursor and `seen` are kept —
@@ -423,10 +437,16 @@ best-effort, so the refresh token does not outlive the entry.
   below). The switch, the back-off and a manual check all move that one timer. The entry's
   "disable polling" system option is respected: no timer, but the button still works.
 - **Interval** is the `check_interval_min` option. The first cycle runs right after setup (or
-  after the switch turns on).
+  after the switch turns on). While Home Assistant itself is still starting it waits until it
+  has started: phones register their notify services late in the start, and an invoice whose
+  push fails is not retried.
+- **A deferred invoice** brings the next check forward to `DEFERRAL_RETRY` = 15 min when the
+  interval is longer, so a daily check does not hold it back for days.
 - **Switch off:** the timer and any running check cancelled — **no timer, no request, no token
   refresh.** The coordinator starts in the off position and the restored switch
   turns it on, so a Home Assistant started with notifications off makes no request at all.
+  Only a restored `off` counts as off. A switch *entity* the user disabled restores nothing:
+  checks run.
   **Switch on again:** a baseline cycle runs at once. This works because turning the switch
   *off* clears the stored cursor; restoring the switch to *on* at start-up clears nothing, so a
   restart with notifications on catches up instead of re-baselining.
@@ -536,7 +556,7 @@ selected, is the first line without a label (it is the headline); every other li
 | Amount | Two decimals, grouped, ISO currency code after | `1 234,56 PLN` | `1,234.56 PLN` |
 | VAT | As amount, **always `PLN`** (the metadata gives VAT in PLN for every currency) | | |
 | Date | Locale date | `20.10.2026` | `2026-10-20` |
-| Bank account | 26 digits → `NN NNNN NNNN NNNN NNNN NNNN NNNN`; `PL` + 26 digits and other IBANs → groups of four after the country code; anything else verbatim | | |
+| Bank account | 26 digits → `NN NNNN NNNN NNNN NNNN NNNN NNNN`; `PL` + 26 digits and other IBANs → groups of four after the country code; anything else as seller text (below) | | |
 | NIP | 10 digits, ungrouped | | |
 | Payment form | Code 1–7 → translated label; `PlatnoscInna` → `OpisPlatnosci` verbatim | | |
 | Invoice type | Translated label per enum value | | |
@@ -577,9 +597,13 @@ Assistant core.
   exact paths, so `ZaplataCzesciowa/FormaPlatnosci` and `RachunekBankowyFaktora/NrRB` are never
   picked up.
 - **Bounds:** body ≤ `MAX_XML_BYTES` = 4 MB (KSeF's own cap is 3 MB with an attachment; the
-  client stops reading above it); depth ≤ 64; text collected per element ≤ 4 KB; line items:
-  the count plus the first 3 descriptions only. Exceeding a bound → the parser raises, the
+  client stops reading above it); depth ≤ 64; text collected per element ≤ 4 KB; due dates and
+  accounts ≤ 100 each; line items: the count plus the first 3 descriptions only. Cost is linear
+  in the size whatever the content (a 4 MB document takes well under a second). Exceeding a bound → the parser raises, the
   invoice is notified without XML fields.
+- **Every failure is an `InvoiceXmlError`.** An unusual `encoding` declaration makes expat look up
+  a Python codec, which raises what it likes; an error that escaped would fail the whole check,
+  and the same invoice would fail the next one too.
 - **Only FA(2) and FA(3)** are fetched at all (from the metadata `formCode.systemCode`). PEF and
   FA_RR are never downloaded: their XML fields are absent anyway, and skipping them saves budget.
 - **Off the event loop:** parsing runs in the executor (`hass.async_add_executor_job`). A 3 MB
@@ -609,8 +633,8 @@ Public contracts from 1.0.0 on. Exact names, states and payload schemas are in
   answered since yesterday", and see what the integration costs KSeF.
 - **Button — check now.** Throttled by `MIN_QUERY_GAP`.
 - **Notification.** `notify.<notify_service>` with `title`, `message` and `data`:
-  `tag` = `ksef_<hash>` (one per invoice, so a repeat replaces rather than stacks; the combined
-  message uses `ksef_combined_<entry_id>`), `group` = `ksef_notification` (Android groups them),
+  `tag` = `ksef_<hash>` (one per invoice, so a repeat replaces rather than stacks; a combined
+  message uses `ksef_combined_<hash of the batch>`, so it never replaces an earlier, unread one), `group` = `ksef_notification` (Android groups them),
   `channel` = `KSeF` (Android lets the user give it its own sound), and
   `clickAction` / `url` = `entityId:<last-invoice sensor>` so a tap opens the sensor, as in Walk
   the dog. Sent with `blocking=True`.

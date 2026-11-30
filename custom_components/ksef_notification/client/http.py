@@ -158,19 +158,36 @@ def unexpected(response: Response, label: str) -> KsefTemporaryError:
     return KsefTemporaryError(f"{label}: unexpected HTTP {response.status} (codes {codes})")
 
 
+class RateState:
+    """What KSeF's limits have to remember about one (environment, NIP).
+
+    Outlives a client: a config entry reload must neither forget that KSeF asked to wait nor
+    the requests already counted. Times are `Clock.monotonic` values.
+    """
+
+    def __init__(self) -> None:
+        self.blocked_until: dict[RateLimitGroup, float] = {}
+        self.sent: dict[RateLimitGroup, deque[float]] = {group: deque() for group in RateLimitGroup}
+
+
 class Transport:
     """Sends requests to one KSeF environment through Home Assistant's shared session."""
 
-    def __init__(self, session: aiohttp.ClientSession, base_url: str, clock: Clock) -> None:
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        base_url: str,
+        clock: Clock,
+        rate_state: RateState | None = None,
+    ) -> None:
         self._session = session
         self._base_url = base_url
         self.clock = clock
-        self._blocked_until: dict[RateLimitGroup, float] = {}
+        rate_state = rate_state or RateState()
+        self._blocked_until = rate_state.blocked_until
         # KSeF allows 8 downloads per second; sequential ones would otherwise exceed it.
         self._min_gap = {RateLimitGroup.DOWNLOAD: XML_FETCH_GAP.total_seconds()}
-        self._sent: dict[RateLimitGroup, deque[float]] = {
-            group: deque() for group in RateLimitGroup
-        }
+        self._sent = rate_state.sent
 
     def check_gate(self, group: RateLimitGroup) -> None:
         """Refuse a call to a group KSeF has blocked, without asking KSeF."""

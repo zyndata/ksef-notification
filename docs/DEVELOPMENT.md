@@ -202,11 +202,14 @@ beta versions, so the update would silently not appear.
   `pytest-homeassistant-custom-component` requires — bump the two together (phcc tracks Home
   Assistant releases; its version also pins the `homeassistant` package used in tests). Prefer
   a phcc release that pins a stable Home Assistant over one pinning a beta.
+- `astral-sh/setup-uv` is pinned to a full version: since v8 it publishes no `v8`-style tags, so
+  Dependabot offers no update from one.
 - The `ruff` pin must match the `rev` in `.pre-commit-config.yaml`.
 - The Python version for the venv is pinned in `scripts/_env.py` (`PYTHON_VERSION`); the test
   image's base (uv and Python) in `scripts/test.Dockerfile`.
-- `hacs.json`'s `homeassistant` minimum follows the Home Assistant version the tests run
-  against.
+- `hacs.json`'s `homeassistant` minimum is the oldest Home Assistant the suite passes on. When
+  the pins move to a newer one, run the suite once more on the old test image before keeping
+  the minimum (done for 2026.9.4 with the pins at 2026.10.4); otherwise raise it.
 - **Shipped code has a syntax floor of Python 3.13**, one release below what the minimum Home
   Assistant runs. A newer grammar is not a degraded feature — the integration fails to import
   and the user gets a traceback instead of a config flow, and the manual install route has no

@@ -21,7 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      # Since v8 this action publishes full version tags only, and they are immutable.
+      - uses: astral-sh/setup-uv@v10.4.0
       - name: Set up dev environment
         run: python3 scripts/setup.py --no-pre-commit
       - name: Lint

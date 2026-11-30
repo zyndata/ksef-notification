@@ -35,6 +35,7 @@ from custom_components.ksef_notification.core.tracker import (
     record_deferred,
     record_handled,
     select_new,
+    start,
 )
 
 from .core_factory import T0, invoice
@@ -416,3 +417,70 @@ def test_state_stays_small_over_a_week_of_cycles() -> None:
         state, _ = finish_cycle(state, items, now - 2 * MINUTE, True, now)
         assert len(state.seen) <= 4
     assert len(json.dumps(state.to_dict())) < 1024
+
+
+# --- the moment notifications were turned on ----------------------------------------------
+
+
+def test_a_first_check_at_once_is_a_baseline() -> None:
+    state = start(TrackerState(), T0)
+
+    assert state.since == T0
+    assert start(state, T0 + MINUTE) == state  # a restart does not move it
+    assert start(TrackerState(cursor=T0), T0 + MINUTE).since is None
+    assert plan_cycle(state, T0 + timedelta(seconds=1)).baseline
+    assert finish_baseline([], T0, T0 + timedelta(seconds=1)).since is None
+
+
+def test_a_late_first_check_reads_on_from_that_moment() -> None:
+    state = start(TrackerState(), T0)
+    now = T0 + 8 * 60 * MINUTE
+    plan = plan_cycle(state, now)
+    assert (plan.date_from, plan.baseline) == (T0 - OVERLAP, False)
+
+    history, arrived = invoice(1, timedelta(seconds=-30)), invoice(2, 90 * MINUTE)
+    assert select_new(state, [history, arrived]) == [arrived]
+
+    state = record_handled(state, arrived)
+    state, _ = finish_cycle(state, [history, arrived], now - 2 * MINUTE, True, now)
+    assert (state.cursor, state.since) == (now - 2 * MINUTE, None)
+
+
+def test_a_late_first_check_before_the_hwm_catches_up_keeps_history_out() -> None:
+    """The HWM is still behind the start: the window must not reach back past it."""
+    state = start(TrackerState(), T0)
+    now = T0 + 5 * MINUTE
+    state, _ = finish_cycle(state, [], T0 - 10 * MINUTE, True, now)
+
+    assert (state.cursor, state.since) == (T0, T0)
+    assert select_new(state, [invoice(1, timedelta(seconds=-30))]) == []
+
+
+def test_the_start_survives_a_restart_and_a_cut_short_first_cycle() -> None:
+    state = record_handled(start(TrackerState(), T0), invoice(2, 3 * MINUTE))
+
+    restored = TrackerState.from_dict(json.loads(json.dumps(state.to_dict())))
+
+    assert restored == state
+    assert select_new(restored, [invoice(2, 3 * MINUTE)]) == []
+
+
+def test_a_first_check_ninety_days_late_is_a_baseline() -> None:
+    plan = plan_cycle(start(TrackerState(), T0), T0 + MAX_CATCH_UP + MINUTE)
+
+    assert (plan.baseline, plan.catch_up_expired) == (True, True)
+
+
+def test_a_baseline_behind_a_lagging_hwm_does_not_turn_history_into_news() -> None:
+    """The HWM is older than the baseline window, so some history was never queried."""
+    now = T0 + 5 * 60 * MINUTE
+    state = finish_baseline([], now - timedelta(hours=3), now)
+
+    assert plan_cycle(state, now + 15 * MINUTE).date_from == now - BASELINE_WINDOW
+
+
+def test_several_invoices_are_recorded_at_once() -> None:
+    items = [invoice(n, n * MINUTE) for n in range(1, 5)]
+    state = record_deferred(TrackerState(cursor=T0), items[0])
+
+    assert record_handled(state, *items) == state_after(*items)

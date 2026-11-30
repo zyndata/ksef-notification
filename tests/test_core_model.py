@@ -159,3 +159,12 @@ def test_details_status_follows_what_happened_to_the_xml() -> None:
     assert (fetched.details, fetched.details_status) == (details, DetailsStatus.FETCHED)
     assert (unavailable.details, unavailable.details_status) == (None, DetailsStatus.UNAVAILABLE)
     assert base.details_status is DetailsStatus.NOT_NEEDED
+
+
+@pytest.mark.parametrize("value", [1e30, -1e18, 10**40])
+def test_an_amount_no_invoice_can_have_is_absent(value: float) -> None:
+    """Rounding it to cents would raise, and the same invoice would fail every check."""
+    record = metadata_records()[0]
+    record["grossAmount"] = value
+
+    assert Invoice.from_metadata(record).gross_amount is None

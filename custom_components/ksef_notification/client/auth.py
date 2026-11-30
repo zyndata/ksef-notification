@@ -55,6 +55,9 @@ _RETRYABLE_450 = ("wyzwanie", "czas tokena")
 # "Token KSeF został unieważniony."
 _TOKEN_REVOKED = "unieważniony"
 
+#: Bytes of an RSA block that OAEP with SHA-256 takes for itself.
+_OAEP_OVERHEAD = 2 * hashes.SHA256.digest_size + 2
+
 _HTTP_OK = 200
 _HTTP_ACCEPTED = 202
 _HTTP_NO_CONTENT = 204
@@ -240,8 +243,12 @@ class Authenticator:
         if not isinstance(timestamp_ms, int) or isinstance(timestamp_ms, bool):
             raise KsefMalformedResponseError("timestampMs missing")
 
+        plaintext = f"{self._ksef_token}|{timestamp_ms}".encode()
+        if len(plaintext) > key.key.key_size // 8 - _OAEP_OVERHEAD:
+            # Longer than the key can encrypt, so longer than any KSeF token.
+            raise KsefAuthError(AuthErrorReason.TOKEN_INVALID)
         encrypted = key.key.encrypt(
-            f"{self._ksef_token}|{timestamp_ms}".encode(),
+            plaintext,
             padding.OAEP(
                 mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None
             ),

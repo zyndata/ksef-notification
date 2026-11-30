@@ -297,12 +297,12 @@ def _date(value: date | None, polish: bool) -> str | None:
 
 
 def _account(account: str) -> str:
-    """26-digit NRB → `NN NNNN …`; an IBAN → groups of four; anything else verbatim."""
+    """26-digit NRB → `NN NNNN …`; an IBAN → groups of four; anything else as written."""
     if _NRB.fullmatch(account):
         return " ".join([account[:2], *_fours(account[2:])])
     if _IBAN.fullmatch(account):
         return " ".join(_fours(account))
-    return account
+    return _clean(account, SELLER_TEXT_MAX) or ABSENT
 
 
 def _fours(text: str) -> list[str]:

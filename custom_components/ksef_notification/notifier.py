@@ -63,7 +63,9 @@ class Notifier:
     async def async_send_combined(self, invoices: Sequence[Invoice]) -> bool:
         """Several invoices in one message; True when the push went out."""
         message = format_combined(invoices, self._hass.config.language)
-        tag = f"{NOTIFICATION_TAG_PREFIX}combined_{self._entry.entry_id}"
+        # One tag per batch: a later summary must not replace an unread one on the phone.
+        batch = ksef_hash("".join(invoice.ksef_number for invoice in invoices))
+        tag = f"{NOTIFICATION_TAG_PREFIX}combined_{batch}"
         return await self._async_push(message, tag)
 
     def fire_event(self, invoice: Invoice, *, combined: bool, notified: bool) -> None:

@@ -14,6 +14,7 @@ from custom_components.ksef_notification.const import (
     COMBINE_THRESHOLD,
     COMBINED_MAX_LINES,
     DEFAULT_FIELDS,
+    SELLER_TEXT_MAX,
 )
 from custom_components.ksef_notification.core.fields import FIELD_KEYS
 from custom_components.ksef_notification.core.formatter import (
@@ -490,3 +491,13 @@ def _phrases(message: Message) -> list[Phrase]:
             found.append(line.label)
         found += [part for part in line.parts if isinstance(part, Phrase)]
     return found
+
+
+def test_an_account_the_seller_made_up_is_cleaned_like_any_seller_text() -> None:
+    """A right-to-left override would show the digits in another order."""
+    details = InvoiceDetails(bank_accounts=("AB" + chr(0x202E) + "12" + "9" * 100,))
+    message = format_invoice(full_invoice().with_details(details), ["bank_account"], "en")
+
+    shown = "".join(str(part) for part in message.lines[0].parts)
+    assert shown.startswith("AB12999")
+    assert len(shown) == SELLER_TEXT_MAX

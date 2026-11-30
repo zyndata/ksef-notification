@@ -29,11 +29,20 @@ from .errors import (
     KsefAuthError,
     KsefInvoiceNotFoundError,
     KsefInvoiceNotReadyError,
+    KsefInvoiceRefusedError,
     KsefMalformedResponseError,
     KsefTemporaryError,
     RateLimitGroup,
 )
-from .http import Clock, Response, Transport, format_timestamp, parse_timestamp, unexpected
+from .http import (
+    Clock,
+    RateState,
+    Response,
+    Transport,
+    format_timestamp,
+    parse_timestamp,
+    unexpected,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,7 +73,7 @@ class MetadataResult:
 class KsefClient:
     """Everything the integration asks KSeF, for one (environment, NIP, KSeF token)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 — keyword-only options
         self,
         session: aiohttp.ClientSession,
         environment: str,
@@ -72,8 +81,9 @@ class KsefClient:
         ksef_token: str,
         *,
         clock: Clock | None = None,
+        rate_state: RateState | None = None,
     ) -> None:
-        self._http = Transport(session, API_BASE_URLS[environment], clock or Clock())
+        self._http = Transport(session, API_BASE_URLS[environment], clock or Clock(), rate_state)
         self._auth = Authenticator(self._http, nip, ksef_token)
 
     def requests_last_hour(self, group: RateLimitGroup) -> int:
@@ -125,14 +135,21 @@ class KsefClient:
         if len(ksef_number) > _KSEF_NUMBER_MAX or not _KSEF_NUMBER.fullmatch(ksef_number):
             raise KsefMalformedResponseError("not a KSeF number")
         self._http.check_gate(RateLimitGroup.DOWNLOAD)
-        response = await self._protected(
-            "GET",
-            f"/invoices/ksef/{ksef_number}",
-            group=RateLimitGroup.DOWNLOAD,
-            label="invoice xml",
-            accept="application/xml",
-            max_bytes=MAX_XML_BYTES,
-        )
+        try:
+            response = await self._protected(
+                "GET",
+                f"/invoices/ksef/{ksef_number}",
+                group=RateLimitGroup.DOWNLOAD,
+                label="invoice xml",
+                accept="application/xml",
+                max_bytes=MAX_XML_BYTES,
+            )
+        except KsefAuthError as err:
+            # A permission KSeF really took away refuses the next metadata query as well; one
+            # invoice must not stop every check.
+            if err.reason is AuthErrorReason.NO_PERMISSION and err.code == _HTTP_FORBIDDEN:
+                raise KsefInvoiceRefusedError("invoice xml: HTTP 403") from err
+            raise
         if response.status == _HTTP_BAD_REQUEST:
             codes = response.error_codes()
             if _CODE_INVOICE_NOT_READY in codes:
@@ -204,7 +221,11 @@ class KsefClient:
                 self._auth.invalidate_access_token()
                 raise KsefTemporaryError(f"{label}: HTTP 401 with a fresh token")
         if response.status == _HTTP_FORBIDDEN:
-            if response.reason_code() == _SECURITY_BLOCKED:
+            reason = response.reason_code()
+            if reason is None:
+                # Not KSeF's answer about the token: a gateway in front of it, for example.
+                raise KsefTemporaryError(f"{label}: HTTP 403 without a reason code")
+            if reason == _SECURITY_BLOCKED:
                 raise KsefAuthError(AuthErrorReason.BLOCKED, _HTTP_FORBIDDEN)
             raise KsefAuthError(AuthErrorReason.NO_PERMISSION, _HTTP_FORBIDDEN)
         return response
