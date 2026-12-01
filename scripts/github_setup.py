@@ -62,6 +62,13 @@ SECURITY_ANALYSIS = {
     }
 }
 
+# CodeQL's default setup: no workflow file to maintain. Free on public repositories only.
+CODE_SCANNING = {
+    "state": "configured",
+    "query_suite": "default",
+    "languages": ["actions", "python"],
+}
+
 dry_run = "--dry-run" in sys.argv
 failures: list[str] = []
 skipped: list[str] = []
@@ -166,6 +173,13 @@ def main() -> int:
         # 200, so the form version reported success while changing nothing.
         stdin=json.dumps(SECURITY_ANALYSIS),
         label="Secret scanning + push protection",
+        optional=True,
+    )
+
+    gh(
+        ["api", "--method", "PATCH", f"repos/{REPO}/code-scanning/default-setup", "--input", "-"],
+        stdin=json.dumps(CODE_SCANNING),
+        label="CodeQL code scanning (default setup)",
         optional=True,
     )
 

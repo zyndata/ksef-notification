@@ -101,7 +101,7 @@ Some tests check the shape of the repository rather than behaviour:
 | `test_purity.py` | `core/*` imports only the standard library, reads no clock and does no I/O; `client/*` never imports `core` |
 | `test_strings.py` | every step, error, abort reason, entity, exception and issue has a string; `en.json` equals `strings.json`; every translation is complete (see [Translations](#translations)) |
 | `test_branding.py` | the brand images exist with the sizes and transparency the brand-image rules require |
-| `test_repository.py` | no tracked document links to a git-ignored local working file |
+| `test_repository.py` | no tracked document links to a git-ignored local working file; only `validate-weekly.yml` has a schedule (see [CI](#ci)) |
 | `test_dev_env.py` | the uv Python location stays stable on Linux |
 
 ### Budget and failure tests
@@ -222,15 +222,50 @@ beta versions, so the update would silently not appear.
 
 ## CI
 
-Every push to `main` and every pull request runs two workflows:
+| Workflow | Runs on | What it does |
+|---|---|---|
+| **CI** (`ci.yml`) | push to `main`, pull request | `scripts/setup.py` + `scripts/lint.py` + `scripts/test.py`, i.e. exactly what you run locally |
+| **Validate** (`validate.yml`) | push to `main`, pull request | `hassfest` (Home Assistant manifest and translation checks) and HACS validation (no check ignored) |
+| **Validate weekly** (`validate-weekly.yml`) | every Monday | calls `validate.yml`, so a rule that changed upstream shows up without a push |
+| **CodeQL** (no file) | push to `main`, pull request, weekly | security scan of the Python code and the workflows; see [below](#codeql) |
+| **Release** (`release.yml`) | a `v*` tag | publishes the release (see [Releasing](#releasing)); the only one with write access to the code and releases |
 
-- **Validate** — `hassfest` (Home Assistant manifest and translation checks) and HACS
-  validation (no check ignored), also weekly so upstream rule changes show up without a push.
-- **CI** — `scripts/setup.py` + `scripts/lint.py` + `scripts/test.py`, i.e. exactly what you
-  run locally.
+**CI** and **Validate** must be green on a commit before it is tagged. The weekly run is a warning
+only, nothing depends on it.
 
-A third workflow, **Release**, runs only on a `v*` tag (see [Releasing](#releasing)). It is the
-only one with write permission, and the only one that publishes anything.
+### "The … workflow will be disabled soon"
+
+A mail from GitHub with this subject is not a fault in the project. In a public repository GitHub
+disables a workflow **that has a schedule** after 60 days without activity in the repository, and
+announces it first
+([GitHub's rule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)).
+
+- The mail should name **Validate weekly**, the only workflow with a schedule. Nothing has to be
+  done: **CI**, **Validate** and **Release** keep working.
+- Any push before the date in the mail restarts the 60 days.
+- Already disabled? *Actions → Validate weekly → Enable workflow*, or
+  `gh workflow enable validate-weekly.yml`. `gh workflow list --all` shows the state of each.
+- If the mail names another workflow, somebody gave it a `schedule`. Move that schedule out:
+  disabling switches off **every** trigger in the file, so `validate.yml` with a schedule would
+  stop checking pushes too and block releases. `tests/test_repository.py` fails on it.
+
+Until 2026-12-01 the schedule was part of `validate.yml`; that is why it was split. Keeping the
+repository artificially active (empty commits, "keepalive" actions) was considered and rejected:
+it fills the history or needs wider permissions, and saves one click.
+
+### CodeQL
+
+Enabled on 2026-12-01 as GitHub's *default setup*: it is a repository setting, there is no workflow
+file. `python scripts/github_setup.py` applies it together with the other settings.
+
+- Alerts: the repository's **Security** tab, or
+  `gh api "repos/zyndata/ksef-notification/code-scanning/alerts?state=open"`.
+- Settings: `gh api repos/zyndata/ksef-notification/code-scanning/default-setup`, or *Settings →
+  Advanced Security → CodeQL analysis*.
+- The weekly scan pauses when no push or pull request triggered one for 180 days
+  ([GitHub's rule](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types))
+  and comes back with the next push.
+- A false positive is dismissed in the Security tab with a reason, not worked around in the code.
 
 ## Git workflow
 

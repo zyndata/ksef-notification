@@ -5,15 +5,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # hassfest and HACS rules change upstream without this repo changing — catch it early.
-  schedule:
-    - cron: "0 4 * * 1"
+  # validate-weekly.yml runs the same jobs on a schedule. No `schedule` in this file: GitHub
+  # disables a scheduled workflow after 60 quiet days, and its push and PR checks go with it.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: validate-${{ github.ref }}
+  # The caller's name when called, so the weekly run and a push never cancel each other.
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
