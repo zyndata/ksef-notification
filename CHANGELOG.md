@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-01
+
 ### Fixed
 
 - **Invoices that arrived before a delayed first check are no longer lost.** When notifications
   were turned on (or the integration added) during quiet hours, during a KSeF outage or within
-  10 minutes of the previous check, the first check took everything that had arrived since for
-  history and notified none of it.
+  10 minutes of the previous check, the first check treated everything that had arrived since then
+  as old and notified none of it.
 - **After a Home Assistant restart the first check waits until Home Assistant has started.**
   Before that the phone's notify service may not exist yet, and notifications for invoices that
   arrived during the restart were dropped.
@@ -22,15 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own `data.tag` (`ksef_combined_<hash>` instead of `ksef_combined_<entry_id>`).
 - **Reloading the integration no longer forgets that KSeF asked to wait** (HTTP 429), and keeps the
   request counters.
-- **A refusal that is not about the token no longer stops the checks.** A 403 from a gateway in
-  front of KSeF counts as an outage; a 403 for a single invoice means a notification without that
-  invoice's details. Both used to ask for a new token.
+- **A refusal that is not about the token no longer asks for a new one.** When something between
+  you and KSeF blocks a request, the next check simply tries again; when KSeF refuses to hand out a
+  single invoice, its notification arrives without the details.
 - **With a long check interval, an invoice whose details KSeF was not ready to hand out** is tried
   again after 15 minutes instead of after one or two more intervals.
 - **Disabling the *Notifications* switch entity no longer silently stops the checks** after the next
   reload, and a switch state left `unavailable` by a failed start no longer turns them off.
-- History could be notified once after the first check while KSeF was more than two hours behind
-  with its processing.
+- Old invoices could be notified once, after the first check, while KSeF was more than two hours
+  behind with its processing.
 - Starting the setup wizard twice for the same company now says so; a token too long to be a KSeF
   token is reported as invalid instead of as an unexpected error.
 
@@ -145,6 +147,7 @@ yet"*.
   default selection and rendering, the notification, the entities (including a *Check now*
   button) and the `ksef_notification_invoice` event payload.
 
-[Unreleased]: https://github.com/zyndata/ksef-notification/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/zyndata/ksef-notification/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/zyndata/ksef-notification/releases/tag/v1.1.1
 [1.1.0]: https://github.com/zyndata/ksef-notification/releases/tag/v1.1.0
 [1.0.0]: https://github.com/zyndata/ksef-notification/releases/tag/v1.0.0
